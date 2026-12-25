@@ -10,6 +10,8 @@ Atomically writes ~/.cache/agy-cat-pet/event.json and always fails open so it
 never slows down or blocks the host agent loop.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
