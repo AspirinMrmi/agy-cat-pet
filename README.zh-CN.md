@@ -2,6 +2,10 @@
 
 [English README](./README.md)
 
+<p align="center">
+  <img src="./assets/demo.gif" alt="AGY Cat Pet 演示动画" width="680" />
+</p>
+
 一款轻量、100% 开源（MIT）的 macOS 透明悬浮桌宠：固定停靠在聊天框正上方，实时响应 **Antigravity**、**Claude Code** 和 **OpenAI Codex CLI** 的每一步操作。
 
 ### 核心特性

@@ -2,6 +2,10 @@
 
 [中文文档](./README.zh-CN.md)
 
+<p align="center">
+  <img src="./assets/demo.gif" alt="AGY Cat Pet Demo" width="680" />
+</p>
+
 A lightweight, 100% open-source macOS floating desktop pet that docks right above your AI coding assistant's chat composer and reacts in real time to **Antigravity**, **Claude Code**, and **OpenAI Codex CLI**.
 
 Built from scratch with zero image sprites and zero external audio dependencies:
