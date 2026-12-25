@@ -1,0 +1,3 @@
+# Add this top-level line to ~/.codex/config.toml to connect OpenAI Codex CLI
+# to AGY Cat Pet. Replace $HOME with your absolute home path if needed.
+notify = ["python3", "/Users/YOUR_USER/.local/share/agy-cat-pet/pet_bridge.py", "--adapter", "codex"]

@@ -1,0 +1,12 @@
+{
+  "name": "cat-pet",
+  "displayName": "Cat Pet",
+  "version": "1.0.0",
+  "description": "Open-source macOS floating desktop pet with 7 original procedural 3D+SDF animals that react in real time to Antigravity, Claude Code, and Codex CLI.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Launch the floating Cat Pet overlay",
+    "Switch the pet to Pug or Golden Hamster",
+    "Reset the pet position above the chat box"
+  ]
+}

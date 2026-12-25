@@ -1,0 +1,523 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AGY Cat Pet</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  }
+  canvas {
+    display: block;
+    width: 380px;
+    height: 190px;
+    background: transparent;
+    cursor: grab;
+  }
+  canvas.dragging {
+    cursor: grabbing;
+  }
+</style>
+</head>
+<body>
+<canvas id="stage" width="380" height="190"></canvas>
+<script src="engine/species.js"></script>
+<script src="engine/sdf-renderer.js"></script>
+<script src="engine/animations.js"></script>
+<script src="engine/controller.js"></script>
+<script src="engine/sfx.js"></script>
+<script>
+(() => {
+  "use strict";
+
+  const W = 380;
+  const H = 190;
+  const PET_SCALE = 0.88;
+  const DPR = Math.min(window.devicePixelRatio || 2, 2);
+  const TAU = Math.PI * 2;
+  const { SIN_EL, COS_EL, clamp } = PetPose;
+
+  const canvas = document.getElementById("stage");
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  const ctx = canvas.getContext("2d");
+
+  const postToHost = (msg) => {
+    try {
+      window.webkit?.messageHandlers?.catBridge?.postMessage(msg);
+    } catch (_) {}
+  };
+
+  // --- Original 3D Rotating Golden Yarn Ball with Physics ---
+  const yarn = (() => {
+    const state = {
+      x: 292,
+      z: 148 / SIN_EL,
+      y: 0,
+      vx: 0,
+      vz: 0,
+      vy: 0,
+      r: 14.5,
+      rotX: 0.4,
+      rotY: 0.6,
+      tail: [],
+    };
+    const box = { x0: 28, x1: W - 28, z0: 124 / SIN_EL, z1: 164 / SIN_EL };
+    for (let i = 0; i < 12; i++) {
+      state.tail.push({
+        x: state.x + state.r * 0.25 + i * 3.6,
+        z: state.z + state.r * 0.4 + Math.sin(i * 0.65) * 4.5,
+      });
+    }
+
+    function push(vx, vz, vy = 0) {
+      state.vx = clamp(state.vx + vx, -900, 900);
+      state.vz = clamp(state.vz + vz, -900, 900);
+      state.vy = Math.max(state.vy, vy);
+    }
+
+    function carry(nx, nz, dt) {
+      const dx = nx - state.x;
+      const dz = nz - state.z;
+      const inv = 1 / Math.max(dt, 0.008);
+      state.x = clamp(nx, box.x0, box.x1);
+      state.z = clamp(nz, box.z0, box.z1);
+      state.y = state.vy = 0;
+      state.rotY += dx / state.r;
+      state.rotX += dz / state.r;
+      state.vx = state.vx * 0.6 + dx * inv * 0.4;
+      state.vz = state.vz * 0.6 + dz * inv * 0.4;
+    }
+
+    function step(dt, held) {
+      if (!held) {
+        const damp = Math.exp(-1.6 * dt);
+        state.vx *= damp;
+        state.vz *= damp;
+        state.x += state.vx * dt;
+        state.z += state.vz * dt;
+        state.rotY += (state.vx * dt) / state.r;
+        state.rotX += (state.vz * dt) / state.r;
+
+        if (state.x < box.x0) { state.x = box.x0; state.vx = Math.abs(state.vx) * 0.7; }
+        if (state.x > box.x1) { state.x = box.x1; state.vx = -Math.abs(state.vx) * 0.7; }
+        if (state.z < box.z0) { state.z = box.z0; state.vz = Math.abs(state.vz) * 0.7; }
+        if (state.z > box.z1) { state.z = box.z1; state.vz = -Math.abs(state.vz) * 0.7; }
+      }
+      if (state.y > 0 || state.vy > 0) {
+        state.vy -= 1400 * dt;
+        state.y += state.vy * dt;
+        if (state.y <= 0) {
+          state.y = 0;
+          state.vy = state.vy < -90 ? -state.vy * 0.42 : 0;
+        }
+      }
+      // Trailing loose yarn thread constraint solver
+      let px = state.x, pz = state.z, seg = state.r * 0.45;
+      for (let i = 0; i < state.tail.length; i++) {
+        const pt = state.tail[i];
+        const dx = pt.x - px, dz = pt.z - pz;
+        const d = Math.hypot(dx, dz) || 1;
+        if (d > seg) {
+          pt.x = px + (dx / d) * seg;
+          pt.z = pz + (dz / d) * seg;
+        }
+        px = pt.x; pz = pt.z; seg = 3.8;
+      }
+    }
+
+    const center = () => ({ x: state.x, y: state.z * SIN_EL - (state.y + state.r) * COS_EL });
+
+    function draw(c) {
+      const r = state.r;
+      const ctr = center();
+      c.save();
+      c.lineCap = c.lineJoin = "round";
+
+      // Ground shadow
+      c.fillStyle = "rgba(0,0,0,0.13)";
+      c.beginPath();
+      c.ellipse(state.x + 3, state.z * SIN_EL + 2, r * 0.95, r * SIN_EL * 0.95, 0, 0, TAU);
+      c.fill();
+
+      // Trailing thread (white halo + gold strand)
+      const chain = [{ x: state.x, y: state.z * SIN_EL - 2 }].concat(
+        state.tail.map((pt) => ({ x: pt.x, y: pt.z * SIN_EL - 1.5 }))
+      );
+      const strokeChain = () => {
+        c.beginPath();
+        c.moveTo(chain[0].x, chain[0].y);
+        for (let i = 1; i < chain.length - 1; i++) {
+          c.quadraticCurveTo(chain[i].x, chain[i].y, (chain[i].x + chain[i + 1].x) * 0.5, (chain[i].y + chain[i + 1].y) * 0.5);
+        }
+        const last = chain[chain.length - 1];
+        c.lineTo(last.x, last.y);
+      };
+
+      strokeChain();
+      c.strokeStyle = "#F6F6F3";
+      c.lineWidth = 6.2;
+      c.stroke();
+
+      c.fillStyle = "#F6F6F3";
+      c.beginPath();
+      c.arc(ctr.x, ctr.y, r + 3.1, 0, TAU);
+      c.fill();
+
+      strokeChain();
+      c.strokeStyle = "#E9B53A";
+      c.lineWidth = 2.4;
+      c.stroke();
+
+      c.fillStyle = "#E9B53A";
+      c.beginPath();
+      c.arc(ctr.x, ctr.y, r, 0, TAU);
+      c.fill();
+      c.clip();
+
+      // Projected 3D wrapped yarn grooves
+      c.strokeStyle = "#B88516";
+      c.lineWidth = 1.45;
+      c.save();
+      c.translate(ctr.x, ctr.y);
+      c.rotate(state.rotY * 0.55);
+      for (let i = -2; i <= 2; i++) {
+        c.beginPath();
+        c.arc(i * 4.8, -2 + Math.sin(state.rotX) * 2, r * 0.92, -1.0, 1.35);
+        c.stroke();
+        c.beginPath();
+        c.arc(-3 + Math.cos(state.rotX) * 2, i * 4.8, r * 0.9, 0.25, 2.55);
+        c.stroke();
+      }
+      c.restore();
+      c.restore();
+    }
+
+    return { state, push, carry, step, center, draw };
+  })();
+
+  // --- Controller, SFX & Stage State ---
+  let currentCoat = "black";
+  const sfx = PetSFX.create();
+  const ctrl = PetController.create({
+    width: W,
+    height: H,
+    x: 168,
+    y: 146,
+    scale: PET_SCALE,
+    coat: currentCoat,
+  });
+
+  const ripples = [];
+  let lastFrame = null;
+  let drag = null; // { kind: 'yarn'|'cat', startX, startY, lastSX, lastSY, moved }
+  let locked = false;
+  let loadingTimeout = 0;
+  let statusLabel = "";
+  let statusAlpha = 0;
+  let statusError = false;
+
+  ctrl.on("state", ({ state }) => {
+    if (state === "purr360") sfx.playFX("purr");
+    else if (state === "spinFall") sfx.playFX("dizzy");
+    else if (state === "roll") sfx.playFX("roll");
+  });
+
+  ctrl.on("meow", () => {
+    sfx.playVocal(currentCoat);
+  });
+
+  ctrl.on("hit", ({ side, x, y }) => {
+    sfx.playFX(side === "both" ? "pats" : "pat");
+    ripples.push({ x, y, t: 0, s: side === "both" ? 1.35 : 1.0 });
+    const yb = yarn.state;
+    const dx = yb.x - x;
+    const dz = yb.z - y / SIN_EL;
+    const dist = Math.hypot(dx, dz) || 1;
+    if (dist < 110) {
+      const imp = (side === "both" ? 560 : 420);
+      yarn.push((dx / dist) * imp, (dz / dist) * imp, 190);
+    }
+  });
+
+  function hitCat(x, y) {
+    const cx = lastFrame ? lastFrame.x : 168;
+    const cy = (lastFrame ? lastFrame.y : 146) - 24 * PET_SCALE;
+    return Math.hypot(x - cx, y - cy) <= 44 * PET_SCALE;
+  }
+
+  function hitYarn(x, y) {
+    const ctr = yarn.center();
+    return Math.hypot(x - ctr.x, y - ctr.y) <= yarn.state.r + 14;
+  }
+
+  // --- Mouse / Wheel / Drag Interactions ---
+  canvas.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+    sfx.unlock();
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (hitCat(x, y)) {
+      loadingTimeout = 0;
+      ctrl.setLoading(false);
+      ctrl.press("right", x, y);
+    }
+  });
+
+  canvas.addEventListener("pointerdown", (e) => {
+    sfx.unlock();
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (e.button === 1) {
+      e.preventDefault();
+      if (hitCat(x, y)) {
+        loadingTimeout = 0;
+        ctrl.setLoading(false);
+        ctrl.press("both", x, y);
+      }
+      return;
+    }
+    if (e.button !== 0) return;
+
+    if (hitYarn(x, y)) {
+      loadingTimeout = 0;
+      ctrl.setLoading(false);
+      drag = { kind: "yarn" };
+      canvas.classList.add("dragging");
+      canvas.setPointerCapture(e.pointerId);
+      ctrl.grab();
+      reportHitboxes(true);
+    } else if (hitCat(x, y)) {
+      drag = { kind: "cat", startX: x, startY: y, lastSX: e.screenX, lastSY: e.screenY, moved: false };
+      canvas.setPointerCapture(e.pointerId);
+    }
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+
+    if (drag?.kind === "yarn") {
+      yarn.carry(x, clamp(y, 120, H - 18) / SIN_EL, 0.016);
+      ctrl.pointerMove(x, y, performance.now());
+      return;
+    }
+    if (drag?.kind === "cat") {
+      if (!drag.moved && Math.hypot(x - drag.startX, y - drag.startY) > 8 && !locked) {
+        drag.moved = true;
+        canvas.classList.add("dragging");
+        postToHost({ type: "dragStart" });
+      }
+      if (drag.moved) {
+        const dx = e.screenX - drag.lastSX;
+        const dy = e.screenY - drag.lastSY;
+        drag.lastSX = e.screenX;
+        drag.lastSY = e.screenY;
+        if (dx !== 0 || dy !== 0) postToHost({ type: "dragMove", dx, dy });
+      }
+      return;
+    }
+    if (hitCat(x, y)) {
+      ctrl.pointerMove(x, y, performance.now());
+    }
+  });
+
+  canvas.addEventListener("pointerup", (e) => {
+    if (!drag) return;
+    const d = drag;
+    drag = null;
+    canvas.classList.remove("dragging");
+
+    if (d.kind === "yarn") {
+      ctrl.drop();
+      reportHitboxes(false);
+    } else if (d.kind === "cat") {
+      if (d.moved) {
+        postToHost({ type: "dragEnd" });
+      } else {
+        const rect = canvas.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        loadingTimeout = 0;
+        ctrl.setLoading(false);
+        if (e.detail >= 2) ctrl.meow(1);
+        else ctrl.press("left", x, y);
+      }
+    }
+  });
+
+  canvas.addEventListener("wheel", (e) => {
+    e.preventDefault();
+    sfx.unlock();
+    loadingTimeout = 0;
+    ctrl.setLoading(false);
+    ctrl.scroll(e.deltaX, e.deltaY);
+  }, { passive: false });
+
+  // --- Action Dispatcher & Host Bridge ---
+  function runAction(action, label = "", isError = false, fromAgent = false) {
+    sfx.unlock();
+    if (label) {
+      statusLabel = label;
+      statusAlpha = 2.6;
+      statusError = !!isError;
+    }
+    if (action === "loading" || action === "load") {
+      ctrl.setLoading(true);
+      loadingTimeout = fromAgent ? 90 : 4.5;
+      return;
+    }
+    loadingTimeout = 0;
+    ctrl.setLoading(false);
+    const alias = {
+      move: "walk",
+      left: "pawLeft",
+      right: "pawRight",
+      both: "pawBoth",
+      drag: "stretch",
+      scroll: "roll",
+      gentle: "purr360",
+      hard: "spinFall",
+      rest: "sleep",
+    };
+    ctrl.trigger(alias[action] || action);
+  }
+
+  function applyCoat(coat, greet = true) {
+    if (!PetSpecies.SPECIES[coat]) return;
+    currentCoat = coat;
+    ctrl.setCoat(coat);
+    if (greet) {
+      runAction("meow", PetSpecies.get(coat).label, false, false);
+    }
+  }
+
+  window.__catPet = {
+    onAgyEvent(ev) {
+      if (!ev) return;
+      if (ev.coat && PetSpecies.SPECIES[ev.coat]) applyCoat(ev.coat, !ev.action);
+      if (ev.action) runAction(ev.action, ev.label || "", !!ev.error, true);
+    },
+    trigger(action, label = "") {
+      runAction(action, label, false, false);
+    },
+    setCoat(coat, greet = true) {
+      applyCoat(coat, greet);
+    },
+    setSound(v) {
+      sfx.setEnabled(v);
+    },
+    setLocked(v) {
+      locked = !!v;
+    },
+  };
+
+  let lastHitReport = 0;
+  function reportHitboxes(force = false) {
+    const now = performance.now();
+    if (!force && now - lastHitReport < 100) return;
+    lastHitReport = now;
+    const cx = lastFrame ? lastFrame.x : 168;
+    const cy = (lastFrame ? lastFrame.y : 146) - 24 * PET_SCALE;
+    const yc = yarn.center();
+    postToHost({
+      type: "hitboxes",
+      cat: { x: cx, y: cy, r: 46 * PET_SCALE },
+      yarn: { x: yc.x, y: yc.y, r: yarn.state.r + 15 },
+      dragging: !!(drag && (drag.kind === "yarn" || drag.moved)),
+    });
+  }
+
+  function drawStatusPill(c, cx) {
+    if (statusAlpha <= 0 || !statusLabel) return;
+    const alpha = Math.min(1, statusAlpha * 1.4);
+    c.save();
+    c.globalAlpha = alpha * 0.9;
+    c.font = "600 10px -apple-system, system-ui, sans-serif";
+    const tw = c.measureText(statusLabel).width;
+    const pw = Math.min(176, tw + 16);
+    const px = clamp(cx, pw / 2 + 10, W - pw / 2 - 10);
+    const py = H - 12;
+    c.fillStyle = statusError ? "rgba(180, 35, 45, 0.88)" : "rgba(20, 20, 24, 0.82)";
+    c.strokeStyle = "rgba(255, 255, 255, 0.35)";
+    c.lineWidth = 1;
+    c.beginPath();
+    c.roundRect(px - pw / 2, py - 8.5, pw, 17, 8.5);
+    c.fill();
+    c.stroke();
+    c.fillStyle = "#FFFFFF";
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.fillText(statusLabel, px, py + 0.5, pw - 10);
+    c.restore();
+  }
+
+  // --- Main 60fps Loop ---
+  let lastT = performance.now();
+  function tick(now) {
+    const dt = Math.min(0.05, Math.max(0.001, (now - lastT) / 1000));
+    lastT = now;
+
+    if (loadingTimeout > 0) {
+      loadingTimeout = Math.max(0, loadingTimeout - dt);
+      if (loadingTimeout === 0) ctrl.setLoading(false);
+    }
+    if (statusAlpha > 0) statusAlpha = Math.max(0, statusAlpha - dt);
+
+    const frame = (lastFrame = ctrl.update(dt, now));
+    yarn.step(dt, drag?.kind === "yarn");
+
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    // Impact ripples
+    for (let i = ripples.length - 1; i >= 0; i--) {
+      const rp = ripples[i];
+      rp.t += dt;
+      if (rp.t >= 0.45) { ripples.splice(i, 1); continue; }
+      const u = rp.t / 0.45;
+      const rad = rp.s * (8 + 28 * (1 - Math.pow(1 - u, 3)));
+      ctx.beginPath();
+      ctx.ellipse(rp.x, rp.y, rad, rad * SIN_EL, 0, 0, TAU);
+      ctx.strokeStyle = `rgba(246,246,243,${1 - u})`;
+      ctx.lineWidth = 2.2 * (1 - u) + 0.5;
+      ctx.stroke();
+    }
+
+    const yarnInFront = yarn.state.z * SIN_EL > frame.y;
+    if (!yarnInFront) yarn.draw(ctx);
+
+    PetRenderer.draw(ctx, frame.pose, {
+      coat: currentCoat,
+      x: frame.x,
+      y: frame.y,
+      scale: frame.scale,
+    });
+
+    if (yarnInFront) yarn.draw(ctx);
+
+    drawStatusPill(ctx, frame.x);
+    reportHitboxes(false);
+    requestAnimationFrame(tick);
+  }
+
+  runAction("meow", "Meow! Ready", false, false);
+  reportHitboxes(true);
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
